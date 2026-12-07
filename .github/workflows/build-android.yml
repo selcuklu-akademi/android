@@ -11,14 +11,14 @@ on:
         default: false
         type: boolean
       version_name:
-        description: "Uygulama sürüm adı (örn: 1.0.0)"
+        description: "Uygulama sürüm adı (örn: 1.1.0)"
         required: false
-        default: "1.0.0"
+        default: "1.1.0"
         type: string
       version_code:
         description: "Sürüm numarası (her Play Store güncellemesinde +1 artırılır)"
         required: false
-        default: "1"
+        default: "2"
         type: string
       build_playstore_aab:
         description: "Google Play Store için .aab paketi de üret"
@@ -49,7 +49,7 @@ jobs:
           rm -rf _web_sync
 
       - name: Java 17 kur
-        uses: actions/setup-java@v4
+        uses: actions/setup-java@v5
         with:
           distribution: temurin
           java-version: "17"
@@ -67,8 +67,8 @@ jobs:
           ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
         run: |
           if [ -n "$ANDROID_KEYSTORE_BASE64" ]; then
-            echo "$ANDROID_KEYSTORE_BASE64" | base64 --decode > "${{ runner.temp }}/release.jks"
-            echo "KEYSTORE_FILE=${{ runner.temp }}/release.jks" >> "$GITHUB_ENV"
+            echo "$ANDROID_KEYSTORE_BASE64" | base64 --decode > "${{ runner.temp }}/release.p12"
+            echo "KEYSTORE_FILE=${{ runner.temp }}/release.p12" >> "$GITHUB_ENV"
             echo "KEYSTORE_PASSWORD=$ANDROID_KEYSTORE_PASSWORD" >> "$GITHUB_ENV"
             echo "KEY_ALIAS=$ANDROID_KEY_ALIAS" >> "$GITHUB_ENV"
             echo "KEY_PASSWORD=$ANDROID_KEY_PASSWORD" >> "$GITHUB_ENV"
@@ -79,8 +79,8 @@ jobs:
 
       - name: APK Derle (Release)
         run: |
-          VER_NAME="${{ inputs.version_name || '1.0.0' }}"
-          VER_CODE="${{ inputs.version_code || '1' }}"
+          VER_NAME="${{ inputs.version_name || '1.1.0' }}"
+          VER_CODE="${{ inputs.version_code || '2' }}"
           gradle assembleRelease -PappVersionName="$VER_NAME" -PappVersionCode="$VER_CODE"
           APK_FILE=$(find app/build/outputs/apk/release -name "*.apk" | head -n 1)
           cp "$APK_FILE" "SelcukluAkademi-v${VER_NAME}.apk"
@@ -88,8 +88,8 @@ jobs:
       - name: Play Store AAB Derle (İsteğe bağlı)
         if: ${{ inputs.build_playstore_aab == true }}
         run: |
-          VER_NAME="${{ inputs.version_name || '1.0.0' }}"
-          VER_CODE="${{ inputs.version_code || '1' }}"
+          VER_NAME="${{ inputs.version_name || '1.1.0' }}"
+          VER_CODE="${{ inputs.version_code || '2' }}"
           gradle bundleRelease -PappVersionName="$VER_NAME" -PappVersionCode="$VER_CODE"
           AAB_FILE=$(find app/build/outputs/bundle/release -name "*.aab" | head -n 1)
           cp "$AAB_FILE" "SelcukluAkademi-v${VER_NAME}.aab"
@@ -97,7 +97,7 @@ jobs:
       - name: APK Dosyasını İndirilebilir Çıktı Olarak Yükle
         uses: actions/upload-artifact@v4
         with:
-          name: SelcukluAkademi-APK-v${{ inputs.version_name || '1.0.0' }}
+          name: SelcukluAkademi-APK-v${{ inputs.version_name || '1.1.0' }}
           path: SelcukluAkademi-v*.apk
           retention-days: 30
 
@@ -105,6 +105,6 @@ jobs:
         if: ${{ inputs.build_playstore_aab == true }}
         uses: actions/upload-artifact@v4
         with:
-          name: SelcukluAkademi-PlayStore-AAB-v${{ inputs.version_name || '1.0.0' }}
+          name: SelcukluAkademi-PlayStore-AAB-v${{ inputs.version_name || '1.1.0' }}
           path: SelcukluAkademi-v*.aab
           retention-days: 30

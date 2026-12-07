@@ -8,8 +8,8 @@ plugins {
 val releaseKeystorePath = System.getenv("KEYSTORE_FILE") ?: ""
 val hasReleaseKeystore = releaseKeystorePath.isNotBlank() && File(releaseKeystorePath).exists()
 
-val appVersionCode = (project.findProperty("appVersionCode") as String?)?.toIntOrNull() ?: 1
-val appVersionName = (project.findProperty("appVersionName") as String?) ?: "1.0.0"
+val appVersionCode = (project.findProperty("appVersionCode") as String?)?.toIntOrNull() ?: 2
+val appVersionName = (project.findProperty("appVersionName") as String?) ?: "1.1.0"
 
 android {
     namespace = "com.selcukluakademi.app"
@@ -27,6 +27,7 @@ android {
         if (hasReleaseKeystore) {
             create("release") {
                 storeFile = File(releaseKeystorePath)
+                storeType = "PKCS12"
                 storePassword = System.getenv("KEYSTORE_PASSWORD") ?: ""
                 keyAlias = System.getenv("KEY_ALIAS") ?: ""
                 keyPassword = System.getenv("KEY_PASSWORD") ?: ""
@@ -74,4 +75,6 @@ dependencies {
     implementation("androidx.activity:activity-ktx:1.9.3")
     implementation("androidx.webkit:webkit:1.12.1")
     implementation("com.google.android.material:material:1.12.0")
+    // %100 çevrimdışı gömülü (bundled) yerel Android QR motoru — optik taramada ~25ms okuma
+    implementation("com.google.mlkit:barcode-scanning:17.3.0")
 }

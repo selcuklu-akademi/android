@@ -141,6 +141,7 @@ class MainActivity : AppCompatActivity() {
                 FrameLayout.LayoutParams.MATCH_PARENT,
                 FrameLayout.LayoutParams.MATCH_PARENT
             )
+            setLayerType(android.view.View.LAYER_TYPE_HARDWARE, null)
         }
         rootContainer.addView(webView)
         setContentView(rootContainer)

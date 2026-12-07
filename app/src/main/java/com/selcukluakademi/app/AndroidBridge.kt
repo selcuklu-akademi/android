@@ -3,32 +3,52 @@ package com.selcukluakademi.app
 import android.content.ActivityNotFoundException
 import android.content.ContentValues
 import android.content.Intent
+import android.content.res.ColorStateList
+import android.graphics.BitmapFactory
+import android.graphics.Color
 import android.media.MediaScannerConnection
 import android.net.Uri
 import android.os.Build
 import android.os.Environment
 import android.provider.MediaStore
 import android.util.Base64
+import android.view.LayoutInflater
 import android.view.View
 import android.webkit.JavascriptInterface
+import android.widget.FrameLayout
+import android.widget.TextView
 import android.widget.Toast
 import androidx.annotation.RequiresApi
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.content.FileProvider
-import com.google.android.material.dialog.MaterialAlertDialogBuilder
-import com.google.android.material.snackbar.Snackbar
+import com.google.android.gms.tasks.Tasks
+import com.google.android.material.bottomsheet.BottomSheetDialog
+import com.google.android.material.button.MaterialButton
+import com.google.mlkit.vision.barcode.BarcodeScanner
+import com.google.mlkit.vision.barcode.BarcodeScannerOptions
+import com.google.mlkit.vision.barcode.BarcodeScanning
+import com.google.mlkit.vision.barcode.common.Barcode
+import com.google.mlkit.vision.common.InputImage
+import org.json.JSONObject
 import java.io.BufferedOutputStream
 import java.io.File
 import java.io.FileInputStream
 import java.io.FileOutputStream
 import java.io.OutputStream
+import java.util.Locale
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.TimeUnit
 
 /**
- * WebView içindeki jsPDF, XLSX.writeFile, pdf-lib ve AÖF JSON/.aofquiz indirmelerini
- * parça parça (chunked) alarak telefonun İndirilenler/SelcukluAkademi klasörüne kaydeder.
- * Büyük (20-50+ MB) PDF kitapçıklarında bile Android Binder sınırına takılmaz.
+ * 1) WebView içindeki tüm PDF (jsPDF, pdf-lib), Excel (XLSX.writeFile) ve AÖF JSON/.aofquiz
+ *    çıktılarını parça parça alıp modern Material 3 Alt Paneli ile sunar:
+ *    - Dosyayı Aç
+ *    - Paylaş (WhatsApp, Telegram, E-posta...)
+ *    - Telefona Kaydet (İndirilenler / SelcukluAkademi)
+ *
+ * 2) %100 çevrimdışı gömülü Google ML Kit QR motoru ile optik formlardaki karekodları
+ *    ~20-35 milisaniyede çözüp JS tarafına koordinatlarıyla birlikte döndürür.
  */
 class AndroidBridge(
     private val activity: AppCompatActivity,
@@ -42,6 +62,67 @@ class AndroidBridge(
     )
 
     private val transfers = ConcurrentHashMap<String, ActiveTransfer>()
+
+    private val qrScanner: BarcodeScanner by lazy {
+        val options = BarcodeScannerOptions.Builder()
+            .setBarcodeFormats(Barcode.FORMAT_QR_CODE)
+            .build()
+        BarcodeScanning.getClient(options)
+    }
+
+    /**
+     * WebView'ın arka plan JavaBridge iş parçacığında çalışır (UI'ı kilitlemez).
+     * Verilen JPEG Base64 görüntüsündeki QR kodu yerel ML Kit ile çözer ve
+     * jsQR ile birebir uyumlu JSON döndürür; bulamazsa "" döner.
+     */
+    @JavascriptInterface
+    fun decodeQrFromJpegBase64(base64Jpeg: String?): String {
+        if (base64Jpeg.isNullOrBlank()) return ""
+        return try {
+            val bytes = Base64.decode(base64Jpeg, Base64.DEFAULT)
+            val bitmap = BitmapFactory.decodeByteArray(bytes, 0, bytes.size) ?: return ""
+            try {
+                val inputImage = InputImage.fromBitmap(bitmap, 0)
+                val barcodes = Tasks.await(qrScanner.process(inputImage), 3, TimeUnit.SECONDS)
+                val qr = barcodes.firstOrNull { !it.rawValue.isNullOrEmpty() } ?: return ""
+
+                val result = JSONObject()
+                result.put("data", qr.rawValue)
+
+                val pts = qr.cornerPoints
+                if (pts != null && pts.size >= 4) {
+                    val loc = JSONObject()
+                    loc.put("topLeftCorner", pointJson(pts[0].x, pts[0].y))
+                    loc.put("topRightCorner", pointJson(pts[1].x, pts[1].y))
+                    loc.put("bottomRightCorner", pointJson(pts[2].x, pts[2].y))
+                    loc.put("bottomLeftCorner", pointJson(pts[3].x, pts[3].y))
+                    result.put("location", loc)
+                } else {
+                    val box = qr.boundingBox
+                    if (box != null) {
+                        val loc = JSONObject()
+                        loc.put("topLeftCorner", pointJson(box.left, box.top))
+                        loc.put("topRightCorner", pointJson(box.right, box.top))
+                        loc.put("bottomRightCorner", pointJson(box.right, box.bottom))
+                        loc.put("bottomLeftCorner", pointJson(box.left, box.bottom))
+                        result.put("location", loc)
+                    }
+                }
+                result.toString()
+            } finally {
+                bitmap.recycle()
+            }
+        } catch (_: Exception) {
+            ""
+        }
+    }
+
+    private fun pointJson(x: Int, y: Int): JSONObject {
+        return JSONObject().apply {
+            put("x", x)
+            put("y", y)
+        }
+    }
 
     @JavascriptInterface
     fun beginDownload(rawFilename: String?, rawMimeType: String?): String {
@@ -86,25 +167,38 @@ class AndroidBridge(
                 transfer.stream.close()
             }
 
-            val savedUri = saveToPublicDownloads(transfer.tempFile, transfer.filename, transfer.mimeType)
-            transfer.tempFile.delete()
+            // Dosyayı önce önbellekteki paylaşım klasörüne al — kullanıcı Aç / Paylaş / Kaydet seçsin
+            val sharedDir = File(activity.cacheDir, "shared_files").apply { mkdirs() }
+            cleanupOldCacheFiles(sharedDir)
+
+            val readyFile = File(sharedDir, transfer.filename)
+            if (readyFile.exists()) readyFile.delete()
+            if (!transfer.tempFile.renameTo(readyFile)) {
+                FileOutputStream(readyFile).use { out -> copyStream(transfer.tempFile, out) }
+                transfer.tempFile.delete()
+            }
+
+            val shareUri = FileProvider.getUriForFile(
+                activity,
+                "${activity.packageName}.fileprovider",
+                readyFile
+            )
+            val fileSizeBytes = readyFile.length()
 
             activity.runOnUiThread {
-                if (savedUri != null) {
-                    showSavedSnackbar(transfer.filename, transfer.mimeType, savedUri)
-                } else {
-                    Toast.makeText(
-                        activity,
-                        "Dosya kaydedilemedi: ${transfer.filename}",
-                        Toast.LENGTH_LONG
-                    ).show()
-                }
+                showFileReadyBottomSheet(
+                    file = readyFile,
+                    shareUri = shareUri,
+                    filename = transfer.filename,
+                    mimeType = transfer.mimeType,
+                    sizeBytes = fileSizeBytes
+                )
             }
         } catch (_: Exception) {
             runCatching { transfer.stream.close() }
             transfer.tempFile.delete()
             activity.runOnUiThread {
-                Toast.makeText(activity, "Dosya kaydedilirken hata oluştu.", Toast.LENGTH_LONG).show()
+                Toast.makeText(activity, "Dosya hazırlanırken hata oluştu.", Toast.LENGTH_LONG).show()
             }
         }
     }
@@ -125,6 +219,115 @@ class AndroidBridge(
         }
     }
 
+    private fun showFileReadyBottomSheet(
+        file: File,
+        shareUri: Uri,
+        filename: String,
+        mimeType: String,
+        sizeBytes: Long
+    ) {
+        if (activity.isFinishing || activity.isDestroyed) return
+
+        val dialog = BottomSheetDialog(activity)
+        val view = LayoutInflater.from(activity).inflate(R.layout.bottom_sheet_file_ready, null)
+        dialog.setContentView(view)
+
+        dialog.setOnShowListener {
+            val bottomSheet = dialog.findViewById<View>(com.google.android.material.R.id.design_bottom_sheet)
+            bottomSheet?.setBackgroundColor(Color.TRANSPARENT)
+        }
+
+        val iconBadge = view.findViewById<FrameLayout>(R.id.file_icon_badge)
+        val tvName = view.findViewById<TextView>(R.id.tv_file_name)
+        val tvMeta = view.findViewById<TextView>(R.id.tv_file_meta)
+        val btnOpen = view.findViewById<MaterialButton>(R.id.btn_file_open)
+        val btnShare = view.findViewById<MaterialButton>(R.id.btn_file_share)
+        val btnSave = view.findViewById<MaterialButton>(R.id.btn_file_save)
+        val btnClose = view.findViewById<MaterialButton>(R.id.btn_file_close)
+
+        val (typeLabel, badgeColor) = describeFileType(filename, mimeType)
+        iconBadge.backgroundTintList = ColorStateList.valueOf(badgeColor)
+        tvName.text = filename
+        tvMeta.text = "$typeLabel • ${formatFileSize(sizeBytes)}"
+
+        btnOpen.setOnClickListener {
+            openFile(shareUri, mimeType)
+        }
+
+        btnShare.setOnClickListener {
+            shareFile(shareUri, mimeType, filename)
+        }
+
+        var alreadySaved = false
+        btnSave.setOnClickListener {
+            if (alreadySaved) return@setOnClickListener
+            btnSave.isEnabled = false
+            btnSave.text = "Kaydediliyor..."
+
+            Thread {
+                val savedUri = try {
+                    saveToPublicDownloads(file, filename, mimeType)
+                } catch (_: Exception) {
+                    null
+                }
+                activity.runOnUiThread {
+                    if (savedUri != null) {
+                        alreadySaved = true
+                        btnSave.text = "İndirilenler'e Kaydedildi"
+                        btnSave.setIconResource(R.drawable.ic_check)
+                        btnSave.setTextColor(Color.parseColor("#15803D"))
+                        btnSave.iconTint = ColorStateList.valueOf(Color.parseColor("#15803D"))
+                        btnSave.backgroundTintList = ColorStateList.valueOf(Color.parseColor("#F0FDF4"))
+                        btnSave.strokeColor = ColorStateList.valueOf(Color.parseColor("#86EFAC"))
+                        Toast.makeText(
+                            activity,
+                            "Kaydedildi: İndirilenler / SelcukluAkademi",
+                            Toast.LENGTH_SHORT
+                        ).show()
+                    } else {
+                        btnSave.isEnabled = true
+                        btnSave.text = "Telefona Kaydet (İndirilenler)"
+                        Toast.makeText(activity, "Dosya kaydedilemedi.", Toast.LENGTH_LONG).show()
+                    }
+                }
+            }.start()
+        }
+
+        btnClose.setOnClickListener { dialog.dismiss() }
+        dialog.show()
+    }
+
+    private fun describeFileType(filename: String, mimeType: String): Pair<String, Int> {
+        val lower = filename.lowercase(Locale.ROOT)
+        return when {
+            lower.endsWith(".pdf") || mimeType == "application/pdf" ->
+                "PDF Belgesi" to Color.parseColor("#DC2626")
+            lower.endsWith(".xlsx") || lower.endsWith(".xls") || mimeType.contains("spreadsheet") || mimeType.contains("excel") ->
+                "Excel Raporu" to Color.parseColor("#16A34A")
+            lower.endsWith(".csv") ->
+                "CSV Tablosu" to Color.parseColor("#0D9488")
+            lower.endsWith(".aofquiz") || lower.endsWith(".json") ->
+                "AÖF Yedek Dosyası" to Color.parseColor("#0284C7")
+            else ->
+                "Belge" to Color.parseColor("#0F4C81")
+        }
+    }
+
+    private fun formatFileSize(bytes: Long): String {
+        return when {
+            bytes < 1024L -> "$bytes B"
+            bytes < 1024L * 1024L -> String.format(Locale("tr", "TR"), "%.1f KB", bytes / 1024.0)
+            else -> String.format(Locale("tr", "TR"), "%.2f MB", bytes / (1024.0 * 1024.0))
+        }
+    }
+
+    private fun cleanupOldCacheFiles(dir: File) {
+        val cutoff = System.currentTimeMillis() - 6L * 3600_000L
+        dir.listFiles()?.forEach { f ->
+            if (f.lastModified() < cutoff) f.delete()
+        }
+    }
+
     private fun saveToPublicDownloads(sourceFile: File, filename: String, mimeType: String): Uri? {
         return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
             saveViaMediaStore(sourceFile, filename, mimeType)
@@ -135,7 +338,6 @@ class AndroidBridge(
 
     @RequiresApi(Build.VERSION_CODES.Q)
     private fun saveViaMediaStore(sourceFile: File, filename: String, mimeType: String): Uri? {
-        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) return null
         val resolver = activity.contentResolver
         val values = ContentValues().apply {
             put(MediaStore.Downloads.DISPLAY_NAME, filename)
@@ -214,28 +416,6 @@ class AndroidBridge(
             idx++
         }
         return candidate
-    }
-
-    private fun showSavedSnackbar(filename: String, mimeType: String, uri: Uri) {
-        Snackbar.make(anchorView, "İndirildi: $filename", Snackbar.LENGTH_LONG)
-            .setAction("Aç / Paylaş") {
-                showOpenOrShareDialog(filename, mimeType, uri)
-            }
-            .show()
-    }
-
-    private fun showOpenOrShareDialog(filename: String, mimeType: String, uri: Uri) {
-        MaterialAlertDialogBuilder(activity)
-            .setTitle(filename)
-            .setMessage("Dosya İndirilenler / SelcukluAkademi klasörüne kaydedildi.")
-            .setPositiveButton("Dosyayı Aç") { _, _ ->
-                openFile(uri, mimeType)
-            }
-            .setNeutralButton("Paylaş") { _, _ ->
-                shareFile(uri, mimeType, filename)
-            }
-            .setNegativeButton("Kapat", null)
-            .show()
     }
 
     private fun openFile(uri: Uri, mimeType: String) {

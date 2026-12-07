@@ -7,8 +7,8 @@ import java.io.IOException
 
 /**
  * APK içindeki assets/www/ klasörünü sanal HTTPS origin altında sunar.
- * Klasör yollarını (/, /aol/, /aof/) otomatik olarak ilgili index.html dosyasına eşler
- * ve .js/.css/.woff2/.html gibi dosyalar için doğru MIME + UTF-8 başlıklarını garanti eder.
+ * Klasör yollarını (/, /aol/, /aof/) otomatik olarak ilgili index.html dosyasına eşler,
+ * doğru MIME + UTF-8 başlıklarını ve Chromium V8 bytecode önbelleği için Cache-Control ekler.
  */
 class OfflineAssetPathHandler(private val context: Context) : WebViewAssetLoader.PathHandler {
 
@@ -32,7 +32,11 @@ class OfflineAssetPathHandler(private val context: Context) : WebViewAssetLoader
             val stream = context.assets.open(assetPath)
             val mimeType = guessMimeType(resolvedRelative)
             val encoding = if (isTextMime(mimeType)) "UTF-8" else null
-            WebResourceResponse(mimeType, encoding, stream)
+            val headers = mapOf(
+                "Cache-Control" to "public, max-age=31536000, immutable",
+                "Access-Control-Allow-Origin" to "https://appassets.androidplatform.net"
+            )
+            WebResourceResponse(mimeType, encoding, 200, "OK", headers, stream)
         } catch (_: IOException) {
             null
         }
