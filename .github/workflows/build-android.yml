@@ -1,0 +1,110 @@
+name: Selçuklu Akademi Android APK / AAB Derle
+
+on:
+  push:
+    branches: [ main, master ]
+  workflow_dispatch:
+    inputs:
+      sync_latest_web:
+        description: "Web sitelerinden (Portal, AÖL, AÖF) en güncel kodları çekip paketle"
+        required: false
+        default: false
+        type: boolean
+      version_name:
+        description: "Uygulama sürüm adı (örn: 1.0.0)"
+        required: false
+        default: "1.0.0"
+        type: string
+      version_code:
+        description: "Sürüm numarası (her Play Store güncellemesinde +1 artırılır)"
+        required: false
+        default: "1"
+        type: string
+      build_playstore_aab:
+        description: "Google Play Store için .aab paketi de üret"
+        required: false
+        default: false
+        type: boolean
+
+jobs:
+  build:
+    name: Android APK Derleme
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Android projesini indir
+        uses: actions/checkout@v4
+
+      - name: Güncel web sitelerini çek ve çevrimdışı paketle (İsteğe bağlı)
+        if: ${{ inputs.sync_latest_web == true }}
+        run: |
+          mkdir -p _web_sync
+          git clone --depth 1 https://github.com/selcuklu-akademi/selcuklu-akademi.github.io.git _web_sync/portal
+          git clone --depth 1 https://github.com/selcuklu-akademi/aol.git _web_sync/aol
+          git clone --depth 1 https://github.com/selcuklu-akademi/aof.git _web_sync/aof
+          python3 scripts/sync_web.py \
+            --portal _web_sync/portal \
+            --aol _web_sync/aol \
+            --aof _web_sync/aof
+          rm -rf _web_sync
+
+      - name: Java 17 kur
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - name: Gradle 8.9 kur
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: "8.9"
+
+      - name: Yayın imzalama anahtarını hazırla (Play Store Secrets tanımlıysa)
+        env:
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          if [ -n "$ANDROID_KEYSTORE_BASE64" ]; then
+            echo "$ANDROID_KEYSTORE_BASE64" | base64 --decode > "${{ runner.temp }}/release.jks"
+            echo "KEYSTORE_FILE=${{ runner.temp }}/release.jks" >> "$GITHUB_ENV"
+            echo "KEYSTORE_PASSWORD=$ANDROID_KEYSTORE_PASSWORD" >> "$GITHUB_ENV"
+            echo "KEY_ALIAS=$ANDROID_KEY_ALIAS" >> "$GITHUB_ENV"
+            echo "KEY_PASSWORD=$ANDROID_KEY_PASSWORD" >> "$GITHUB_ENV"
+            echo "Play Store release imzalama anahtarı yüklendi."
+          else
+            echo "Play Store keystore tanımlı değil — doğrudan telefona kurulabilir APK olarak imzalanacak."
+          fi
+
+      - name: APK Derle (Release)
+        run: |
+          VER_NAME="${{ inputs.version_name || '1.0.0' }}"
+          VER_CODE="${{ inputs.version_code || '1' }}"
+          gradle assembleRelease -PappVersionName="$VER_NAME" -PappVersionCode="$VER_CODE"
+          APK_FILE=$(find app/build/outputs/apk/release -name "*.apk" | head -n 1)
+          cp "$APK_FILE" "SelcukluAkademi-v${VER_NAME}.apk"
+
+      - name: Play Store AAB Derle (İsteğe bağlı)
+        if: ${{ inputs.build_playstore_aab == true }}
+        run: |
+          VER_NAME="${{ inputs.version_name || '1.0.0' }}"
+          VER_CODE="${{ inputs.version_code || '1' }}"
+          gradle bundleRelease -PappVersionName="$VER_NAME" -PappVersionCode="$VER_CODE"
+          AAB_FILE=$(find app/build/outputs/bundle/release -name "*.aab" | head -n 1)
+          cp "$AAB_FILE" "SelcukluAkademi-v${VER_NAME}.aab"
+
+      - name: APK Dosyasını İndirilebilir Çıktı Olarak Yükle
+        uses: actions/upload-artifact@v4
+        with:
+          name: SelcukluAkademi-APK-v${{ inputs.version_name || '1.0.0' }}
+          path: SelcukluAkademi-v*.apk
+          retention-days: 30
+
+      - name: Play Store AAB Dosyasını Yükle (İsteğe bağlı)
+        if: ${{ inputs.build_playstore_aab == true }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: SelcukluAkademi-PlayStore-AAB-v${{ inputs.version_name || '1.0.0' }}
+          path: SelcukluAkademi-v*.aab
+          retention-days: 30

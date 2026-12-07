@@ -1,0 +1,14 @@
+*.iml
+.gradle/
+.idea/
+local.properties
+build/
+app/build/
+captures/
+.externalNativeBuild/
+.cxx/
+*.jks
+*.keystore
+_web_sync/
+SelcukluAkademi-v*.apk
+SelcukluAkademi-v*.aab
