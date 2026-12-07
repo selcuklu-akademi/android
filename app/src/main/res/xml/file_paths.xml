@@ -1,12 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <paths>
-    <cache-path
-        name="camera_captures"
-        path="camera_captures/" />
-    <cache-path
-        name="shared_files"
-        path="shared_files/" />
-    <external-path
-        name="downloads_legacy"
-        path="Download/SelcukluAkademi/" />
+    <files-path
+        name="twa_splash"
+        path="twa_splash/" />
 </paths>
